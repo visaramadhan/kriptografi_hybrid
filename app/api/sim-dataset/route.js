@@ -5,16 +5,42 @@ import * as XLSX from "xlsx"
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-const DATASET_FILE = "Data_Fiktif_Keamanan_Akademik.xlsx"
+// Dataset mahasiswa nyata (FST 2000-2026). Berkas ini berupa satu sheet datar,
+// sehingga seluruh kolomnya dipetakan ke 6 tipe data simulasi tanpa sisa.
+const DATASET_FILE = "Daftar_Mahasiswa_FST_2000-2026.xlsx"
+const DATASET_SHEET = "Data Mahasiswa"
 
-// Pemetaan sheet pada berkas Excel ke id tipe data simulasi.
-const SHEET_TO_DATA_TYPE = {
-  "1_Identitas": "umum",
-  "2_Data_Pribadi": "sensitif",
-  "3_Keuangan": "keuangan",
-  "4_Nilai_KHS": "nilai",
-  "5_Ijazah_Digital": "ijazah",
-  "6_Password_Hash": "kredensial",
+// Pemetaan kolom sheet ke id tipe data simulasi. Setiap kolom dipakai tepat
+// sekali agar seluruh data yang tersedia termanfaatkan.
+const COLUMN_TO_DATA_TYPE = {
+  umum: [
+    "Fakultas",
+    "Program Studi",
+    "NIM",
+    "Nama",
+    "JK",
+    "Agama",
+    "Sistem Kuliah",
+    "Kelas Mahasiswa",
+    "Kelas Perkuliahan",
+    "Periode Semester",
+    "Status Semester",
+    "No.",
+  ],
+  sensitif: [
+    "NIK",
+    "Nama Ibu",
+    "Tempat Lahir",
+    "Tanggal Lahir",
+    "Alamat",
+    "HP",
+    "Email Pribadi",
+    "Berkebutuhan Khusus",
+  ],
+  keuangan: ["Jalur Pendaftaran", "Gelombang", "Periode Masuk", "Status Mahasiswa"],
+  nilai: ["Konsentrasi", "Konsentrasi (Mhs)"],
+  ijazah: ["Tanggal Lahir Ijazah Elektronik"],
+  kredensial: ["Email Kampus"],
 }
 
 async function readDatasetBuffer() {
@@ -64,21 +90,33 @@ function readSheet(sheet) {
   return { columns, records }
 }
 
+// Ambil hanya kolom yang termasuk tipe data tertentu dari satu record penuh.
+function pickColumns(record, columns) {
+  const picked = {}
+  for (const column of columns) {
+    picked[column] = record[column] ?? ""
+  }
+  return picked
+}
+
 export async function GET() {
   try {
     const workbook = XLSX.read(await readDatasetBuffer(), { type: "buffer" })
+    const sheet =
+      workbook.Sheets[DATASET_SHEET] || workbook.Sheets[workbook.SheetNames[0]]
+    const { records: allRecords } = readSheet(sheet)
+
+    if (allRecords.length === 0) {
+      throw new Error("Tidak ada baris data pada berkas Excel")
+    }
 
     const dataTypes = {}
     let total = 0
 
-    for (const [sheetName, dataTypeId] of Object.entries(SHEET_TO_DATA_TYPE)) {
-      const { columns, records } = readSheet(workbook.Sheets[sheetName])
-      dataTypes[dataTypeId] = { sheet: sheetName, columns, records }
+    for (const [dataTypeId, columns] of Object.entries(COLUMN_TO_DATA_TYPE)) {
+      const records = allRecords.map((record) => pickColumns(record, columns))
+      dataTypes[dataTypeId] = { sheet: DATASET_SHEET, columns, records }
       total += records.length
-    }
-
-    if (total === 0) {
-      throw new Error("Tidak ada sheet data yang cocok pada berkas Excel")
     }
 
     return Response.json({ source: DATASET_FILE, dataTypes })
