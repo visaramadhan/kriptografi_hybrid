@@ -175,7 +175,9 @@ export default function CampusSimPage() {
         if (loaded.length > 0) {
           setRecords(loaded)
           setSelectedRecord(loaded[0])
-          setDatasetStatus(`Dataset aktif: ${loaded.length} data dari dataset.xlsx`)
+          setDatasetStatus(
+            `Dataset aktif: ${loaded.length} data dari ${data?.source || "dataset"}`,
+          )
         } else {
           setRecords([])
           setSelectedRecord(null)

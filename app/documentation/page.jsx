@@ -230,6 +230,42 @@ export default function DocumentationPage() {
             </li>
           </ul>
         </section>
+
+        <section className="space-y-3">
+          <h2 className="text-base font-semibold text-slate-900">9. Sumber Data</h2>
+          <p>
+            Seluruh halaman simulasi dan analisis menggunakan satu dataset mahasiswa
+            nyata:
+          </p>
+          <ul className="list-disc space-y-1 pl-5 text-xs text-slate-600">
+            <li>
+              <span className="font-semibold">Berkas</span>:{" "}
+              <span className="font-mono">
+                docs/Daftar_Mahasiswa_FST_2000-2026.xlsx
+              </span>{" "}
+              (sheet <span className="font-mono">Data Mahasiswa</span>, ±2213 baris × 28
+              kolom).
+            </li>
+            <li>
+              <span className="font-semibold">Halaman Analisis</span>{" "}
+              (<span className="font-mono">/analysis</span>): memakai seluruh baris dan
+              kolom; setiap baris digabung menjadi satu plaintext untuk pengukuran waktu
+              dan frekuensi huruf.
+            </li>
+            <li>
+              <span className="font-semibold">Halaman Simulasi Akademik</span>{" "}
+              (<span className="font-mono">/simulation</span>): kolom dataset dipetakan ke
+              enam tipe data (umum, sensitif, keuangan, nilai, ijazah, kredensial).
+            </li>
+            <li>
+              <span className="font-semibold">Halaman Simulasi Kampus</span>{" "}
+              (<span className="font-mono">/campus-sim</span>): identitas mahasiswa (NIM,
+              nama, program studi) diambil dari dataset; kolom kehadiran dan nilai
+              dibangkitkan secara deterministik dari NIM memakai generator berbenih agar
+              hasil konsisten.
+            </li>
+          </ul>
+        </section>
       </div>
     </div>
   )
