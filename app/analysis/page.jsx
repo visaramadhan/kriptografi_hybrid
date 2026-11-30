@@ -7,13 +7,25 @@ import { encryptHybrid } from "@/lib/hybrid.js"
 
 const invertibleAValues = [1, 3, 5, 7, 9, 11, 15, 17, 19, 21, 23, 25]
 
-function frequencyMap(text) {
-  const normalized = text.toUpperCase().replace(/[^A-Z]/g, "")
-  const map = new Map()
-  for (const ch of normalized) {
+// Tambahkan hasil hitung frekuensi ke dalam map yang sudah ada (untuk agregasi
+// lintas ribuan record tanpa menyortir berulang kali).
+function accumulateFrequency(map, cipher) {
+  for (const ch of cipher) {
     map.set(ch, (map.get(ch) || 0) + 1)
   }
+  return map
+}
+
+// Ubah map frekuensi menjadi daftar [karakter, jumlah] terurut.
+function frequencyEntries(map) {
   return Array.from(map.entries()).sort(([a], [b]) => (a < b ? -1 : 1))
+}
+
+// Gabungkan seluruh kolom satu baris dataset menjadi satu baris plaintext.
+function recordToPlaintext(record) {
+  return Object.values(record)
+    .map((value) => (value == null ? "" : String(value)))
+    .join("|")
 }
 
 export default function AnalysisPage() {
@@ -34,18 +46,35 @@ export default function AnalysisPage() {
   const [availableSessions, setAvailableSessions] = useState([])
   const [selectedExistingSessionId, setSelectedExistingSessionId] = useState("")
 
+  const [dataSource, setDataSource] = useState("dataset")
+  const [dataset, setDataset] = useState(null)
+  const [datasetStatus, setDatasetStatus] = useState("Memuat dataset mahasiswa…")
+  const [progress, setProgress] = useState(null)
+  const [running, setRunning] = useState(false)
+
+  // Satu plaintext per baris dataset; seluruh kolom digabung.
+  const datasetPlaintexts = useMemo(() => {
+    if (!dataset?.records?.length) return []
+    return dataset.records.map(recordToPlaintext)
+  }, [dataset])
+
+  const effectiveText = useMemo(() => {
+    if (dataSource === "dataset") return datasetPlaintexts.join("\n")
+    return text
+  }, [dataSource, datasetPlaintexts, text])
+
   const inputStats = useMemo(() => {
-    const normalized = text.toUpperCase().replace(/[^A-Z]/g, "")
+    const normalized = effectiveText.toUpperCase().replace(/[^A-Z]/g, "")
     const length = normalized.length
     const uniqueChars = normalized ? new Set(normalized.split("")).size : 0
     return { length, uniqueChars }
-  }, [text])
+  }, [effectiveText])
 
   const inputSizeKb = useMemo(() => {
     if (typeof window === "undefined") return 0
-    const bytes = new TextEncoder().encode(text || "").length
+    const bytes = new TextEncoder().encode(effectiveText || "").length
     return bytes / 1024
-  }, [text])
+  }, [effectiveText])
 
   const summary = useMemo(() => {
     if (!results) return null
@@ -110,105 +139,144 @@ export default function AnalysisPage() {
       k2Used = (now >> 5) % 26
     }
 
+    // Sumber plaintext: seluruh baris dataset (satu baris = satu plaintext,
+    // semua kolom digabung) atau satu teks manual.
+    const plaintexts = dataSource === "dataset" ? datasetPlaintexts : [text]
+    if (plaintexts.length === 0) return
+
     const executions = {
-      caesar: { times: [], cipher: "", freq: [] },
-      doubleCaesar: { times: [], cipher: "", freq: [] },
-      affine: { times: [], cipher: "", freq: [] },
-      hybrid: { times: [], cipher: "", freq: [] },
+      caesar: { times: [], freqMap: new Map() },
+      doubleCaesar: { times: [], freqMap: new Map() },
+      affine: { times: [], freqMap: new Map() },
+      hybrid: { times: [], freqMap: new Map() },
       hybridVariants: {
-        c_a: { times: [], cipher: "", freq: [] },
-        dc_a: { times: [], cipher: "", freq: [] },
-        c_dc_a: { times: [], cipher: "", freq: [] },
+        c_a: { times: [] },
+        dc_a: { times: [] },
+        c_dc_a: { times: [] },
       },
     }
+    let caesarCipher = ""
+    let doubleCaesarCipher = ""
+    let affineCipher = ""
+    let hybridCipher = ""
 
     const iterations = Math.max(1, Math.min(Number(runs) || 1, 50))
+    const totalSteps = iterations * plaintexts.length
+    let processed = 0
 
-    for (let i = 0; i < iterations; i++) {
-      let start = performance.now()
-      const caesar = encryptCaesar(text, k1Used)
-      let end = performance.now()
-      executions.caesar.times.push(end - start)
-      executions.caesar.cipher = caesar
-      executions.caesar.freq = frequencyMap(caesar)
+    setRunning(true)
+    setProgress({ done: 0, total: totalSteps })
+    // Beri kesempatan UI menggambar progress sebelum loop berat dimulai.
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
-      start = performance.now()
-      const doubleCaesar = encryptCaesar(
-        encryptCaesar(text, k1Used),
-        k2Used
-      )
-      end = performance.now()
-      executions.doubleCaesar.times.push(end - start)
-      executions.doubleCaesar.cipher = doubleCaesar
-      executions.doubleCaesar.freq = frequencyMap(doubleCaesar)
+    try {
+      for (let i = 0; i < iterations; i++) {
+        for (let j = 0; j < plaintexts.length; j++) {
+          const plaintext = plaintexts[j]
 
-      start = performance.now()
-      const affine = encryptAffine(text, aUsed, bUsed)
-      end = performance.now()
-      executions.affine.times.push(end - start)
-      executions.affine.cipher = affine
-      executions.affine.freq = frequencyMap(affine)
+          let start = performance.now()
+          const caesar = encryptCaesar(plaintext, k1Used)
+          let end = performance.now()
+          executions.caesar.times.push(end - start)
+          accumulateFrequency(executions.caesar.freqMap, caesar)
+          caesarCipher = caesar
 
-      start = performance.now()
-      const hybrid = encryptHybrid(text, aUsed, bUsed, k1Used, k2Used)
-      end = performance.now()
-      executions.hybrid.times.push(end - start)
-      executions.hybrid.cipher = hybrid
-      executions.hybrid.freq = frequencyMap(hybrid)
+          start = performance.now()
+          const doubleCaesar = encryptCaesar(
+            encryptCaesar(plaintext, k1Used),
+            k2Used
+          )
+          end = performance.now()
+          executions.doubleCaesar.times.push(end - start)
+          accumulateFrequency(executions.doubleCaesar.freqMap, doubleCaesar)
+          doubleCaesarCipher = doubleCaesar
 
-      start = performance.now()
-      const c_a = encryptAffine(encryptCaesar(text, k1Used), aUsed, bUsed)
-      end = performance.now()
-      executions.hybridVariants.c_a.times.push(end - start)
-      executions.hybridVariants.c_a.cipher = c_a
-      executions.hybridVariants.c_a.freq = frequencyMap(c_a)
+          start = performance.now()
+          const affine = encryptAffine(plaintext, aUsed, bUsed)
+          end = performance.now()
+          executions.affine.times.push(end - start)
+          accumulateFrequency(executions.affine.freqMap, affine)
+          affineCipher = affine
 
-      start = performance.now()
-      const dc_a = encryptAffine(
-        encryptCaesar(encryptCaesar(text, k1Used), k2Used),
-        aUsed,
-        bUsed
-      )
-      end = performance.now()
-      executions.hybridVariants.dc_a.times.push(end - start)
-      executions.hybridVariants.dc_a.cipher = dc_a
-      executions.hybridVariants.dc_a.freq = frequencyMap(dc_a)
+          start = performance.now()
+          const hybrid = encryptHybrid(plaintext, aUsed, bUsed, k1Used, k2Used)
+          end = performance.now()
+          executions.hybrid.times.push(end - start)
+          accumulateFrequency(executions.hybrid.freqMap, hybrid)
+          hybridCipher = hybrid
 
-      start = performance.now()
-      const c_dc_a = encryptAffine(
-        encryptCaesar(encryptCaesar(encryptCaesar(text, k1Used), k2Used), k2Used),
-        aUsed,
-        bUsed
-      )
-      end = performance.now()
-      executions.hybridVariants.c_dc_a.times.push(end - start)
-      executions.hybridVariants.c_dc_a.cipher = c_dc_a
-      executions.hybridVariants.c_dc_a.freq = frequencyMap(c_dc_a)
+          start = performance.now()
+          const c_a = encryptAffine(encryptCaesar(plaintext, k1Used), aUsed, bUsed)
+          end = performance.now()
+          executions.hybridVariants.c_a.times.push(end - start)
+
+          start = performance.now()
+          const dc_a = encryptAffine(
+            encryptCaesar(encryptCaesar(plaintext, k1Used), k2Used),
+            aUsed,
+            bUsed
+          )
+          end = performance.now()
+          executions.hybridVariants.dc_a.times.push(end - start)
+
+          start = performance.now()
+          const c_dc_a = encryptAffine(
+            encryptCaesar(encryptCaesar(encryptCaesar(plaintext, k1Used), k2Used), k2Used),
+            aUsed,
+            bUsed
+          )
+          end = performance.now()
+          executions.hybridVariants.c_dc_a.times.push(end - start)
+
+          processed += 1
+          // Lepaskan event loop tiap 200 baris agar halaman tetap responsif.
+          if (plaintexts.length > 200 && processed % 200 === 0) {
+            setProgress({ done: processed, total: totalSteps })
+            await new Promise((resolve) => setTimeout(resolve, 0))
+          }
+        }
+      }
+    } finally {
+      setProgress(null)
+      setRunning(false)
     }
 
     function aggregateTimes(times) {
       if (!times.length) {
         return { avgTime: 0, minTime: 0, maxTime: 0 }
       }
-      const sum = times.reduce((acc, t) => acc + t, 0)
-      const minTime = Math.min(...times)
-      const maxTime = Math.max(...times)
-      return {
-        avgTime: sum / times.length,
-        minTime,
-        maxTime,
+      let sum = 0
+      let minTime = Infinity
+      let maxTime = -Infinity
+      for (const t of times) {
+        sum += t
+        if (t < minTime) minTime = t
+        if (t > maxTime) maxTime = t
       }
+      return { avgTime: sum / times.length, minTime, maxTime }
     }
 
     const aggregated = {
-      caesar: { ...aggregateTimes(executions.caesar.times), cipher: executions.caesar.cipher, freq: executions.caesar.freq },
+      caesar: {
+        ...aggregateTimes(executions.caesar.times),
+        cipher: caesarCipher,
+        freq: frequencyEntries(executions.caesar.freqMap),
+      },
       doubleCaesar: {
         ...aggregateTimes(executions.doubleCaesar.times),
-        cipher: executions.doubleCaesar.cipher,
-        freq: executions.doubleCaesar.freq,
+        cipher: doubleCaesarCipher,
+        freq: frequencyEntries(executions.doubleCaesar.freqMap),
       },
-      affine: { ...aggregateTimes(executions.affine.times), cipher: executions.affine.cipher, freq: executions.affine.freq },
-      hybrid: { ...aggregateTimes(executions.hybrid.times), cipher: executions.hybrid.cipher, freq: executions.hybrid.freq },
+      affine: {
+        ...aggregateTimes(executions.affine.times),
+        cipher: affineCipher,
+        freq: frequencyEntries(executions.affine.freqMap),
+      },
+      hybrid: {
+        ...aggregateTimes(executions.hybrid.times),
+        cipher: hybridCipher,
+        freq: frequencyEntries(executions.hybrid.freqMap),
+      },
       hybridVariants: {
         c_a: { ...aggregateTimes(executions.hybridVariants.c_a.times) },
         dc_a: { ...aggregateTimes(executions.hybridVariants.dc_a.times) },
@@ -219,20 +287,36 @@ export default function AnalysisPage() {
     setResults(aggregated)
 
     try {
-      const normalizedLength = text
+      const fromDataset = dataSource === "dataset"
+      const normalizedLength = fromDataset
+        ? inputStats.length
+        : text
         ? text.toUpperCase().replace(/[^A-Z]/g, "").length
         : 0
+
+      // Privasi: pada mode dataset, jangan kirim plaintext mentah maupun contoh
+      // ciphertext (dapat dibalik) ke server/log. Hanya metrik waktu & frekuensi.
+      const metricsForLog = fromDataset
+        ? {
+            caesar: { ...aggregated.caesar, cipher: "" },
+            doubleCaesar: { ...aggregated.doubleCaesar, cipher: "" },
+            affine: { ...aggregated.affine, cipher: "" },
+            hybrid: { ...aggregated.hybrid, cipher: "" },
+            hybridVariants: aggregated.hybridVariants,
+          }
+        : aggregated
+
       await fetch("/api/experiment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           type: "analysis",
-          text,
+          text: fromDataset ? "" : text,
           textLength: normalizedLength,
           keyMode,
           keys: { a: aUsed, b: bUsed, k1: k1Used, k2: k2Used },
-          source: "analysis-page",
-          metrics: aggregated,
+          source: fromDataset ? "analysis-page-dataset" : "analysis-page",
+          metrics: metricsForLog,
           sessionId,
         }),
       })
@@ -250,6 +334,38 @@ export default function AnalysisPage() {
       } catch {}
     }
     loadSessions()
+  }, [])
+
+  // Muat dataset mahasiswa sekali saat halaman dibuka; bila gagal, kembali ke teks manual.
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadDataset() {
+      try {
+        const res = await fetch("/api/analysis-dataset", { cache: "no-store" })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const payload = await res.json()
+        if (cancelled) return
+        if (!payload?.records?.length) throw new Error("dataset kosong")
+
+        setDataset(payload)
+        setDatasetStatus(
+          `${payload.total.toLocaleString("id-ID")} record × ${payload.columns.length} kolom dari ${payload.source}`
+        )
+      } catch (error) {
+        if (cancelled) return
+        setDataset(null)
+        setDataSource("manual")
+        setDatasetStatus(
+          `Dataset tidak dapat dimuat (${error.message}); memakai teks manual.`
+        )
+      }
+    }
+
+    loadDataset()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   useEffect(() => {
@@ -473,17 +589,96 @@ export default function AnalysisPage() {
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">Pengaturan Analisis</h2>
+              <h2 className="text-sm font-semibold text-slate-900">Sumber Data &amp; Pengaturan Analisis</h2>
               <span className="text-xs text-slate-400">
-                Teks saat ini: {text.length} karakter
+                {dataSource === "dataset"
+                  ? `Dataset: ${dataset ? dataset.total.toLocaleString("id-ID") : 0} record`
+                  : `Teks saat ini: ${text.length} karakter`}
               </span>
             </div>
-            <textarea
-              rows={4}
-              className="mt-3 w-full min-h-[120px] rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-900 shadow-inner outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-            />
+
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setDataSource("dataset")}
+                disabled={!dataset}
+                className={`rounded-full border px-3 py-1.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                  dataSource === "dataset"
+                    ? "border-blue-500 bg-blue-50 text-blue-700"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"
+                }`}
+              >
+                Dataset Mahasiswa
+              </button>
+              <button
+                type="button"
+                onClick={() => setDataSource("manual")}
+                className={`rounded-full border px-3 py-1.5 text-[11px] font-medium transition ${
+                  dataSource === "manual"
+                    ? "border-blue-500 bg-blue-50 text-blue-700"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-blue-200"
+                }`}
+              >
+                Teks Manual
+              </button>
+            </div>
+
+            {dataSource === "dataset" ? (
+              <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-xs text-slate-600">{datasetStatus}</p>
+                {dataset ? (
+                  <>
+                    <p className="text-[11px] text-slate-500">
+                      Seluruh {dataset.total.toLocaleString("id-ID")} baris ×{" "}
+                      {dataset.columns.length} kolom dipakai: setiap baris digabung
+                      menjadi satu plaintext.
+                    </p>
+                    <div className="overflow-auto">
+                      <table className="min-w-full text-left text-[10px]">
+                        <caption className="sr-only">
+                          Pratinjau 3 baris pertama dataset mahasiswa
+                        </caption>
+                        <thead className="text-slate-500">
+                          <tr>
+                            {dataset.columns.map((column) => (
+                              <th
+                                key={column}
+                                scope="col"
+                                className="whitespace-nowrap px-2 py-1 font-medium"
+                              >
+                                {column}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="text-slate-700">
+                          {dataset.records.slice(0, 3).map((record, index) => (
+                            <tr key={index} className="border-t border-slate-100">
+                              {dataset.columns.map((column) => (
+                                <td
+                                  key={column}
+                                  className="max-w-[220px] truncate whitespace-nowrap px-2 py-1"
+                                  title={String(record[column] ?? "")}
+                                >
+                                  {String(record[column] ?? "—")}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            ) : (
+              <textarea
+                rows={4}
+                className="mt-3 w-full min-h-[120px] rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-900 shadow-inner outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+              />
+            )}
             <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-5">
               <div className="space-y-1">
                 <label className="text-[11px] font-medium text-slate-500">
@@ -589,14 +784,38 @@ export default function AnalysisPage() {
               <button
                 type="button"
                 onClick={runAnalysis}
-                className="inline-flex h-10 items-center justify-center rounded-xl bg-blue-600 px-4 text-xs font-medium text-white shadow-sm transition hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                disabled={running || (dataSource === "dataset" && datasetPlaintexts.length === 0)}
+                className="inline-flex h-10 items-center justify-center rounded-xl bg-blue-600 px-4 text-xs font-medium text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white"
               >
-                Jalankan Analisis
+                {running ? "Memproses…" : "Jalankan Analisis"}
               </button>
             </div>
+
+            {progress ? (
+              <div className="mt-3" aria-live="polite">
+                <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-blue-500 transition-all"
+                    style={{
+                      width: `${
+                        progress.total
+                          ? Math.round((progress.done / progress.total) * 100)
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Memproses {progress.done.toLocaleString("id-ID")} /{" "}
+                  {progress.total.toLocaleString("id-ID")} plaintext…
+                </p>
+              </div>
+            ) : null}
+
             <p className="mt-2 text-[11px] text-slate-400">
-              Analisis akan menjalankan enkripsi berkali-kali (sesuai jumlah run) untuk
-              mendapatkan rata-rata waktu, minimum, dan maksimum.
+              {dataSource === "dataset"
+                ? `Analisis menjalankan enkripsi untuk seluruh ${datasetPlaintexts.length.toLocaleString("id-ID")} baris dataset (semua kolom digabung), diulang sesuai jumlah run, lalu menghitung rata-rata, minimum, dan maksimum.`
+                : "Analisis akan menjalankan enkripsi berkali-kali (sesuai jumlah run) untuk mendapatkan rata-rata waktu, minimum, dan maksimum."}
             </p>
           </div>
 
